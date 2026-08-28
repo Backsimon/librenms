@@ -30,6 +30,7 @@ use App\Facades\DeviceCache;
 use App\Facades\LibrenmsConfig;
 use App\Models\Device;
 use Illuminate\Support\Arr;
+use LibreNMS\Data\Metrics\Timestamp;
 use Illuminate\Support\Collection;
 use LibreNMS\Interfaces\Data\DataStorageInterface;
 use LibreNMS\Interfaces\Data\Datastore as DatastoreContract;
@@ -110,7 +111,7 @@ class Datastore implements WriteInterface, DataStorageInterface
      * @param  array|mixed  $fields  The data to update in an associative array, the order must be consistent with rrd_def,
      *                               single values are allowed and will be paired with $measurement
      */
-    public function put($device, $measurement, $tags, $fields): void
+    public function put($device, $measurement, $tags, $fields, ?Timestamp $timestamp = null): void
     {
         // convenience conversion to allow calling with a single value, so, e.g., these are equivalent:
         // put($device, 'mymeasurement', $tags, 1234);
@@ -130,16 +131,30 @@ class Datastore implements WriteInterface, DataStorageInterface
             $meta['device'] = $device;
         }
 
-        $this->write($measurement, $fields, $tags, $meta);
+        // Call sites that cannot reach this parameter (there are hundreds of
+        // legacy put() callers) may instead pass the measurement time as the
+        // tag 'rrd_timestamp', which rrdTagFilter above has just moved into
+        // $meta. Explicit argument wins.
+        $timestamp ??= isset($meta['rrd_timestamp'])
+            ? Timestamp::fromUnix((int) $meta['rrd_timestamp'])
+            : null;
+
+        $this->write($measurement, $fields, $tags, $meta, $timestamp);
     }
 
     /**
      * @inheritDoc
      */
-    public function write(string $measurement, array $fields, array $tags = [], array $meta = []): void
+    public function write(string $measurement, array $fields, array $tags = [], array $meta = [], ?Timestamp $timestamp = null): void
     {
+        // Resolve "now" ONCE here rather than letting each store call its own
+        // clock. Writing the same sample to RRD, InfluxDB and the TSDB used to
+        // produce three different timestamps for one measurement, drifting
+        // further apart the more stores were enabled and the slower the write.
+        $timestamp ??= Timestamp::now();
+
         foreach ($this->stores as $store) {
-            $store->write($measurement, $fields, $tags, $meta);
+            $store->write($measurement, $fields, $tags, $meta, $timestamp);
         }
     }
 

@@ -26,6 +26,7 @@
 
 namespace LibreNMS\Data\Store;
 
+use LibreNMS\Data\Metrics\Timestamp;
 use App\Facades\LibrenmsConfig;
 use App\Models\Device;
 use App\Models\Eventlog;
@@ -107,7 +108,7 @@ class Rrd extends BaseDatastore
     /**
      * @inheritDoc
      */
-    public function write(string $measurement, array $fields, array $tags = [], array $meta = []): void
+    public function write(string $measurement, array $fields, array $tags = [], array $meta = [], ?Timestamp $timestamp = null): void
     {
         $device_model = $this->getDevice($meta);
 
@@ -140,11 +141,11 @@ class Rrd extends BaseDatastore
 
         try {
             try {
-                $this->update($rrd, $fields);
+                $this->update($rrd, $fields, $timestamp);
             } catch (RrdNotFoundException) {
                 if (isset($rrd_def)) {
                     $this->command('create', $rrd, ['--step', $step, ...$rrd_def->getArguments(), ...$this->rra]);
-                    $this->update($rrd, $fields);
+                    $this->update($rrd, $fields, $timestamp);
                 }
             }
         } catch (RrdStoreException $e) {
@@ -189,9 +190,20 @@ class Rrd extends BaseDatastore
      *
      * @internal
      */
-    public function update(string $filename, array $data): void
+    public function update(string $filename, array $data, ?Timestamp $timestamp = null): void
     {
-        $data = 'N:' . implode(':', array_map(fn ($v) => is_numeric($v) ? $v : 'U', $data));
+        // 'N' means "whatever time rrdtool processes this line", which on a
+        // device with hundreds of ports can be many seconds after the SNMP walk
+        // that produced the value, because the updates run in a loop afterwards.
+        // At a 300s step that is under 2% of a bucket; at 10s the sample lands
+        // in the wrong bucket or is refused for going backwards. Use the real
+        // measurement second whenever the caller knows it.
+        //
+        // rrdtool only accepts whole seconds, so sub-second precision is lost
+        // here regardless -- a hard ceiling of RRD, not of the caller.
+        $when = $timestamp?->forRrd() ?? 'N';
+
+        $data = $when . ':' . implode(':', array_map(fn ($v) => is_numeric($v) ? $v : 'U', $data));
 
         $this->command('update', $filename, [$data]);
     }

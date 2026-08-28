@@ -27,6 +27,7 @@
 
 namespace LibreNMS\Data\Store;
 
+use LibreNMS\Data\Metrics\Timestamp;
 use App\Facades\LibrenmsConfig;
 use App\Polling\Measure\Measurement;
 use InfluxDB\Client;
@@ -81,7 +82,7 @@ class InfluxDB extends BaseDatastore
     /**
      * @inheritDoc
      */
-    public function write(string $measurement, array $fields, array $tags = [], array $meta = []): void
+    public function write(string $measurement, array $fields, array $tags = [], array $meta = [], ?Timestamp $timestamp = null): void
     {
         // Check if this measurement is enabled
         if (! empty($this->measurements) && ! in_array($measurement, $this->measurements)) {
@@ -122,16 +123,18 @@ class InfluxDB extends BaseDatastore
         }
 
         try {
-            // Add timestamp to points as current time in seconds
-            // This is important for batch writes to ensure data is ordered and aggregated correctly
-            $timestamp = (int) floor(microtime(true));
+            // Was floor(microtime(true)) -- the write time, not the measure
+            // time. Important for batch writes: points are flushed in bulk, so
+            // a whole batch used to collapse onto whichever second the flush
+            // happened in rather than the seconds they were each measured in.
+            $point_time = ($timestamp ?? Timestamp::now())->sec;
 
             $this->batchPoints[] = new \InfluxDB\Point(
                 $measurement,
                 null, // the measurement value
                 $tmp_tags,
                 $tmp_fields, // optional additional fields,
-                $timestamp
+                $point_time
             );
 
             // Flush batch if size limit is reached

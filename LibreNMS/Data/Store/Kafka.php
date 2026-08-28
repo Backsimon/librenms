@@ -2,6 +2,7 @@
 
 namespace LibreNMS\Data\Store;
 
+use LibreNMS\Data\Metrics\Timestamp;
 use App\Facades\LibrenmsConfig;
 use App\Polling\Measure\Measurement;
 use Carbon\Carbon;
@@ -188,7 +189,7 @@ class Kafka extends BaseDatastore
     /**
      * @inheritDoc
      */
-    public function write(string $measurement, array $fields, array $tags = [], array $meta = []): void
+    public function write(string $measurement, array $fields, array $tags = [], array $meta = [], ?Timestamp $timestamp = null): void
     {
         try {
             $device_data = $this->getDevice($meta);

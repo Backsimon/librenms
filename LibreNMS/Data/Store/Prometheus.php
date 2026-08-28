@@ -27,6 +27,7 @@
 
 namespace LibreNMS\Data\Store;
 
+use LibreNMS\Data\Metrics\Timestamp;
 use App\Facades\LibrenmsConfig;
 use App\Polling\Measure\Measurement;
 use Illuminate\Http\Client\ConnectionException;
@@ -79,7 +80,7 @@ class Prometheus extends BaseDatastore
     /**
      * @inheritDoc
      */
-    public function write(string $measurement, array $fields, array $tags = [], array $meta = []): void
+    public function write(string $measurement, array $fields, array $tags = [], array $meta = [], ?Timestamp $timestamp = null): void
     {
         $stat = Measurement::start('put');
         // skip if needed
@@ -87,6 +88,13 @@ class Prometheus extends BaseDatastore
             return;
         }
 
+        // $timestamp is deliberately unused here, and that is a property of
+        // the Pushgateway rather than an oversight: it "rejects any pushes with
+        // timestamps" and is "a metrics cache", keeping only the newest push per
+        // grouping key. Samples therefore carry the time Prometheus SCRAPES the
+        // gateway, and any push landing between two scrapes is overwritten and
+        // lost. Polling faster than the scrape interval silently discards
+        // samples, so this backend cannot serve a high-resolution tier at all.
         $vals = '';
         $promtags = '/measurement/' . $measurement;
 

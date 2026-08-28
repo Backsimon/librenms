@@ -2,6 +2,7 @@
 
 use App\Facades\LibrenmsConfig;
 use App\Models\Eventlog;
+use LibreNMS\Data\Metrics\Timestamp;
 use LibreNMS\Enum\PortAssociationMode;
 use LibreNMS\Enum\Severity;
 use LibreNMS\RRD\RrdDefinition;
@@ -961,7 +962,11 @@ foreach ($ports as $port) {
                 'rrd_name' => $rrd_name,
                 'rrd_def' => $rrd_def,
             ];
-            app('Datastore')->put($device, 'ports', $tags, $fields);
+            // $polled is set right after the SNMP walk completes (see above), so
+            // it is the real measurement time. Without passing it, every store
+            // stamps the sample at write time instead -- and these writes happen
+            // in a per-port loop that can run many seconds behind the walk.
+            app('Datastore')->put($device, 'ports', $tags, $fields, Timestamp::fromUnix($polled));
 
             // End Update IF-MIB
             // Update PAgP

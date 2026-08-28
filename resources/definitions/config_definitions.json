@@ -7328,6 +7328,48 @@
             "order": 3,
             "type": "password"
         },
+        "tsdb.enable": {
+            "default": false,
+            "type": "boolean",
+            "group": "poller",
+            "section": "tsdb",
+            "order": 0
+        },
+        "tsdb.connection": {
+            "default": "tsdb",
+            "type": "text",
+            "group": "poller",
+            "section": "tsdb",
+            "order": 1
+        },
+        "tsdb.default_interval_ms": {
+            "default": 300000,
+            "type": "integer",
+            "group": "poller",
+            "section": "tsdb",
+            "order": 2
+        },
+        "tsdb.retention.history": {
+            "default": 172800,
+            "type": "integer",
+            "group": "poller",
+            "section": "tsdb",
+            "order": 3
+        },
+        "tsdb.retention.trend_5m": {
+            "default": 7776000,
+            "type": "integer",
+            "group": "poller",
+            "section": "tsdb",
+            "order": 4
+        },
+        "tsdb.retention.trend_1h": {
+            "default": 63072000,
+            "type": "integer",
+            "group": "poller",
+            "section": "tsdb",
+            "order": 5
+        },
         "unix-agent-connection-time-out": {
             "default": 10,
             "type": "integer"

@@ -27,6 +27,7 @@
 
 namespace LibreNMS\Data\Store;
 
+use LibreNMS\Data\Metrics\Timestamp;
 use App\Facades\LibrenmsConfig;
 use App\Polling\Measure\Measurement;
 use Carbon\Carbon;
@@ -73,7 +74,7 @@ class Graphite extends BaseDatastore
     /**
      * @inheritDoc
      */
-    public function write(string $measurement, array $fields, array $tags = [], array $meta = []): void
+    public function write(string $measurement, array $fields, array $tags = [], array $meta = [], ?Timestamp $timestamp = null): void
     {
         if (! $this->connection) {
             d_echo("Graphite Error: not connected\n");
@@ -81,7 +82,8 @@ class Graphite extends BaseDatastore
             return;
         }
 
-        $timestamp = Carbon::now()->timestamp;
+        // Was Carbon::now(): the write time, not the measure time.
+        $timestamp = $timestamp?->sec ?? Carbon::now()->timestamp;
 
         if ($measurement == 'ports') {
             $measurement = 'ports|' . $tags['ifName'];

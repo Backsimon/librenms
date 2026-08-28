@@ -27,6 +27,7 @@
 
 namespace LibreNMS\Data\Store;
 
+use LibreNMS\Data\Metrics\Timestamp;
 use App\Facades\LibrenmsConfig;
 use App\Polling\Measure\Measurement;
 use InfluxDB2\Client;
@@ -112,7 +113,7 @@ class InfluxDBv2 extends BaseDatastore
     /**
      * @inheritDoc
      */
-    public function write(string $measurement, array $fields, array $tags = [], array $meta = []): void
+    public function write(string $measurement, array $fields, array $tags = [], array $meta = [], ?Timestamp $timestamp = null): void
     {
         $device = $this->getDevice($meta);
         $excluded_groups = LibrenmsConfig::get('influxdbv2.groups-exclude');
@@ -166,7 +167,9 @@ class InfluxDBv2 extends BaseDatastore
             // Construct data points using the InfluxDB2\Point class
             $point = Point::measurement($measurement)
               ->addTag('hostname', $device->hostname)
-              ->time(microtime(true)); // Assuming you want to use the current time
+              // Was microtime(true) -- a float, at write time, against a client
+              // pinned to WritePrecision::S. Now the real measurement second.
+              ->time(($timestamp ?? Timestamp::now())->sec);
 
             // Write the data points to the database using the WriteApi instance
             foreach ($tmp_fields as $field => $value) {

@@ -85,6 +85,28 @@ return [
             ]) : [],
         ],
 
+        // High-resolution metric store (LibreNMS\Data\Store\Tsdb).
+        //
+        // Deliberately a SEPARATE connection from the LibreNMS database: the
+        // metric write rate is orders of magnitude higher than the inventory
+        // write rate, and keeping them apart means metric load cannot stall
+        // device management, and the metric store can be moved to its own host
+        // (or given TimescaleDB) without touching the main schema.
+        'tsdb' => [
+            'driver' => 'pgsql',
+            'url' => env('TSDB_URL'),
+            'host' => env('TSDB_HOST', '127.0.0.1'),
+            'port' => env('TSDB_PORT', '5432'),
+            'database' => env('TSDB_DATABASE', 'librenms_metrics'),
+            'username' => env('TSDB_USERNAME', 'librenms'),
+            'password' => env('TSDB_PASSWORD', ''),
+            'charset' => 'utf8',
+            'prefix' => '',
+            'prefix_indexes' => true,
+            'search_path' => 'public',
+            'sslmode' => env('TSDB_SSLMODE', 'prefer'),
+        ],
+
         'testing' => [
             'driver' => env('DB_TEST_DRIVER', 'mysql'),
             'host' => env('DB_TEST_HOST', 'localhost'),

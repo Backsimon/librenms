@@ -110,6 +110,22 @@ class RrdDefinition implements \Stringable
      * @param  string  $name
      * @return bool
      */
+    /**
+     * Dataset name => rrd type (GAUGE, DERIVE, COUNTER, ...).
+     *
+     * Exposed because the definition is the only place that records whether a
+     * field is a gauge or a counter. RRD consumed that privately to decide
+     * whether to differentiate internally; a datastore that is not RRD has to
+     * make the same distinction itself, and 961 of the 2268 datasets in this
+     * tree are counter-typed.
+     *
+     * @return array<string, string>
+     */
+    public function getDatasetTypes(): array
+    {
+        return array_map(fn ($ds) => $ds['type'], $this->dataSets);
+    }
+
     public function isValidDataset($name)
     {
         return $this->skipNameCheck || isset($this->dataSets[$this->escapeName($name)]);

@@ -27,6 +27,7 @@
 
 namespace LibreNMS\Data\Store;
 
+use LibreNMS\Data\Metrics\Timestamp;
 use App\Facades\LibrenmsConfig;
 use App\Polling\Measure\Measurement;
 use Carbon\Carbon;
@@ -65,7 +66,7 @@ class OpenTSDB extends BaseDatastore
     /**
      * @inheritDoc
      */
-    public function write(string $measurement, array $fields, array $tags = [], array $meta = []): void
+    public function write(string $measurement, array $fields, array $tags = [], array $meta = [], ?Timestamp $timestamp = null): void
     {
         if (! $this->connection) {
             Log::error("OpenTSDB Error: not connected\n");
@@ -73,7 +74,9 @@ class OpenTSDB extends BaseDatastore
             return;
         }
 
-        $timestamp = Carbon::now()->timestamp;
+        // Was Carbon::now() -- the write time, overwriting the parameter of the
+        // same name. Now the measurement time when the caller supplies one.
+        $epoch = ($timestamp ?? Timestamp::now())->sec;
         $tmp_tags = 'hostname=' . $this->getDevice($meta)->hostname;
 
         foreach ($tags as $k => $v) {
@@ -87,12 +90,12 @@ class OpenTSDB extends BaseDatastore
             foreach ($fields as $k => $v) {
                 $measurement = $k;
 
-                $this->putData('port.' . $measurement, $timestamp, $v, $tmp_tags);
+                $this->putData('port.' . $measurement, $epoch, $v, $tmp_tags);
             }
         } else {
             foreach ($fields as $k => $v) {
                 $tmp_tags_key = $tmp_tags . ' ' . 'key' . '=' . $k;
-                $this->putData($measurement, $timestamp, $v, $tmp_tags_key);
+                $this->putData($measurement, $epoch, $v, $tmp_tags_key);
             }
         }
     }
