@@ -548,7 +548,13 @@ $max_poll_time_prev = empty($prev_poll_times) ? null : max($prev_poll_times);
 $device_global_ports = [
     'poll_time' => $polled,
     'poll_prev' => $max_poll_time_prev,
-    'poll_period' => $max_poll_time_prev ? null : ($polled - $max_poll_time_prev),
+    // The ternary here was inverted: it recorded a period only when there was
+    // NO previous poll (giving $polled - null, i.e. the raw epoch ~1.79e9), and
+    // null whenever a previous poll did exist. Ports taking this bulk-update
+    // path therefore stored poll_period = NULL on every normal poll, which
+    // blanks the error-rate columns in PortsController (lines 170/171/233/234
+    // guard on $model->poll_period before dividing).
+    'poll_period' => $max_poll_time_prev ? ($polled - $max_poll_time_prev) : null,
 ];
 
 $globally_updated_port_ids = [];
@@ -586,7 +592,31 @@ foreach ($ports as $port) {
             $this_port['ifName'] = $matches[1];
         }
 
-        $polled_period = max($polled - $port['poll_time'], 1);
+        // Elapsed time since this port's own previous poll.
+        //
+        // This used to be max($polled - $port['poll_time'], 1). The clamp is a
+        // silent data-corruption source: when two poller processes overlap on
+        // one device (the Redis poll lock expires after poller.frequency and is
+        // never renewed mid-poll), or when both polls land inside the same
+        // second, the difference is 0 or negative and the clamp turns it into
+        // 1. Every counter delta is then divided by 1 instead of the real
+        // interval, inflating the rate by exactly the number of seconds in the
+        // real period - a factor of 300 at the default step.
+        //
+        // A period we cannot trust must produce no rate at all. null propagates
+        // through the delta loop below and reaches rrdtool as 'U' (unknown),
+        // which draws a gap. A gap is the truth; a fabricated number is not.
+        $polled_period = isset($port['poll_time']) && $polled > $port['poll_time']
+            ? $polled - $port['poll_time']
+            : null;
+
+        if ($polled_period === null && isset($port['poll_time'])) {
+            Log::warning(sprintf(
+                'Port %s: non-monotonic poll interval (now=%d, previous=%d). ' .
+                'Rates skipped for this poll - likely overlapping poller processes.',
+                $port['ifName'] ?? $port_id, $polled, $port['poll_time']
+            ));
+        }
 
         $port['update'] = [];
         $port['update_extended'] = [];
@@ -795,7 +825,11 @@ foreach ($ports as $port) {
             // End parse ifAlias
             // Update IF-MIB metrics
             $_stat_oids = array_merge($stat_oids_db, $stat_oids_db_extended);
-            $current_port_stats = ['ifInOctets_rate' => 0, 'ifOutOctets_rate' => 0];
+            // Seeded null, not 0. On a poll where no rate could be computed
+            // (first poll, counter wrap, untrustworthy interval) these must stay
+            // unknown all the way to the datastore instead of defaulting to a
+            // zero that is indistinguishable from real idle traffic.
+            $current_port_stats = ['ifInOctets_rate' => null, 'ifOutOctets_rate' => null];
             foreach ($_stat_oids as $oid) {
                 $port_update = 'update';
                 $current_oid = $this_port[$oid] ?? null;
@@ -808,12 +842,21 @@ foreach ($ports as $port) {
                 $port[$port_update][$oid . '_prev'] = set_numeric($port[$oid] ?? null);
 
                 $oid_prev = $oid . '_prev';
-                if (isset($port[$oid])) {
+                if (isset($port[$oid]) && $polled_period !== null) {
                     $oid_diff = (intval($current_oid ?? 0) - intval($port[$oid]));
                     $oid_rate = ($oid_diff / $polled_period);
-                    if ($oid_rate < 0) {
-                        $oid_rate = '0';
-                        $oid_diff = '0';
+                    if ($oid_diff < 0) {
+                        // Counter went backwards: 32/64-bit wrap, or the device
+                        // reset its counters. Previously this stored 0, which
+                        // paints a FAKE zero on the graph - indistinguishable
+                        // from "the port really carried no traffic".
+                        //
+                        // We cannot recover the delta: one wrap and N wraps look
+                        // identical from here. Zabbix drops the sample in this
+                        // situation (item_preproc.c: `history_value > value`
+                        // returns FAIL) and so do we. null becomes 'U' in rrd.
+                        $oid_rate = null;
+                        $oid_diff = null;
                         $port_info_string .= "negative $oid ";
                     }
 
@@ -833,16 +876,26 @@ foreach ($ports as $port) {
                 Log::info('debug_port enabled, wrote port debugging data to /tmp/port_debug.txt');
             }
 
-            $current_port_stats['ifInBits_rate'] = round($current_port_stats['ifInOctets_rate'] * 8);
-            $current_port_stats['ifOutBits_rate'] = round($current_port_stats['ifOutOctets_rate'] * 8);
+            // null in, null out: an unknown octet rate cannot produce a known
+            // bit rate. round(null * 8) would quietly yield 0.
+            $current_port_stats['ifInBits_rate'] = $current_port_stats['ifInOctets_rate'] === null
+                ? null : round($current_port_stats['ifInOctets_rate'] * 8);
+            $current_port_stats['ifOutBits_rate'] = $current_port_stats['ifOutOctets_rate'] === null
+                ? null : round($current_port_stats['ifOutOctets_rate'] * 8);
 
             // If we have a valid ifSpeed we should populate the stats for checking
-            if (is_numeric($this_port['ifSpeed']) && $this_port['ifSpeed'] > 0) {
+            if ($current_port_stats['ifInBits_rate'] !== null
+                && is_numeric($this_port['ifSpeed']) && $this_port['ifSpeed'] > 0) {
                 $current_port_stats['ifInBits_perc'] = Number::calculatePercent($current_port_stats['ifInBits_rate'], $this_port['ifSpeed'], 0);
                 $current_port_stats['ifOutBits_perc'] = Number::calculatePercent($current_port_stats['ifOutBits_rate'], $this_port['ifSpeed'], 0);
             }
 
-            $port_info_string .= 'bps(' . Number::formatSi($current_port_stats['ifInBits_rate'], 2, 3, 'bps') . '/' . Number::formatSi($current_port_stats['ifOutBits_rate'], 2, 0, 'bps') . ') ';
+            // Show 'n/a' rather than '0bps' when the rate is genuinely unknown,
+            // so the poller log does not read like a measurement of idle.
+            $port_info_string .= 'bps(' . ($current_port_stats['ifInBits_rate'] === null ? 'n/a'
+                : Number::formatSi($current_port_stats['ifInBits_rate'], 2, 3, 'bps')) . '/'
+                . ($current_port_stats['ifOutBits_rate'] === null ? 'n/a'
+                : Number::formatSi($current_port_stats['ifOutBits_rate'], 2, 0, 'bps')) . ') ';
             $port_info_string .= 'bytes(' . Number::formatBi($current_port_stats['ifInOctets_diff'] ?? 0) . '/' . Number::formatBi($current_port_stats['ifOutOctets_diff'] ?? 0) . ') ';
             $port_info_string .= 'pkts(' . Number::formatSi($current_port_stats['ifInUcastPkts_rate'] ?? 0, 2, 3, 'pps') . '/' . Number::formatSi($current_port_stats['ifOutUcastPkts_rate'] ?? 0, 2, 0, 'pps') . ') ';
 
@@ -948,7 +1001,38 @@ foreach ($ports as $port) {
             $port['update']['poll_time'] = $polled;
             $port['update']['poll_prev'] = $port['poll_time'];
             $port['update']['poll_period'] = $polled_period;
-            $updated = dbUpdate($port['update'], 'ports', '`port_id` = ?', [$port_id]);
+
+            // Monotonic compare-and-set on poll_time.
+            //
+            // Without the `poll_time < ?` guard this write is unconditional, and
+            // that is the actual mechanism behind doubled traffic on graphs.
+            // When two poller processes overlap on one device, the SLOWER one
+            // finishes last and drags poll_time BACKWARDS to its own older
+            // reading. The next poll then measures its delta from that rolled-
+            // back mark and re-counts an interval the faster process already
+            // reported. The division is correct at every step; the state is not.
+            //
+            // Measured on a reconstruction of this interleaving (write order
+            // t=0, 10.0, 6.0, 20.0 on a port carrying a steady 1.25e8 B/s):
+            // reported 3.0e9 bytes against 2.5e9 actually transferred, and the
+            // 5.0e8 excess matches the re-counted [6.0, 10.0] window exactly.
+            //
+            // With the guard, the late writer updates zero rows and its sample
+            // is discarded rather than corrupting the next interval.
+            $updated = dbUpdate(
+                $port['update'],
+                'ports',
+                '`port_id` = ? AND (`poll_time` IS NULL OR `poll_time` < ?)',
+                [$port_id, $polled]
+            );
+
+            if ($updated === 0) {
+                Log::warning(sprintf(
+                    'Port %s: skipped stale update, another poller already wrote a newer poll_time than %d. ' .
+                    'Overlapping poller processes - check that polls finish inside the poller interval.',
+                    $port['ifName'] ?? $port_id, $polled
+                ));
+            }
 
             if (! empty($port['update_extended'])) {
                 $updated += dbUpdate($port['update_extended'], 'ports_statistics', '`port_id` = ?', [$port_id]);
@@ -966,8 +1050,15 @@ foreach ($ports as $port) {
     unset($this_port, $port);
 } //end port update
 
-// Update the poll_time, poll_prev and poll_period of all ports in an unique request
-$updated = DB::table('ports')->whereIntegerInRaw('port_id', $globally_updated_port_ids)->update($device_global_ports);
+// Update the poll_time, poll_prev and poll_period of all ports in an unique request.
+// Carries the same monotonic guard as the per-port write above: a slow poller
+// finishing late must not roll poll_time back for the whole device at once.
+$updated = DB::table('ports')
+    ->whereIntegerInRaw('port_id', $globally_updated_port_ids)
+    ->where(function ($q) use ($polled) {
+        $q->whereNull('poll_time')->orWhere('poll_time', '<', $polled);
+    })
+    ->update($device_global_ports);
 
 d_echo("$updated updated\n");
 

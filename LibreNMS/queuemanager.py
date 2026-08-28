@@ -542,7 +542,51 @@ class PollerQueueManager(QueueManager):
                 args_list.append("-q")
             args = tuple(args_list)
 
-            exit_code, output = LibreNMS.call_script("lnms", args, output)
+            # Keep the lock alive for as long as the poll actually runs.
+            #
+            # The lock is taken with ex=poller.frequency and was never renewed,
+            # so any poll slower than one interval silently lost it. The next
+            # dispatch cycle then saw the device as free and started a SECOND
+            # poller process against it. Two processes racing on one device is
+            # what produces doubled traffic on graphs: the slower one finishes
+            # last and rolls the stored poll_time backwards, so the interval it
+            # already reported gets counted again by the following poll.
+            #
+            # At the 300s default an overrun is rare. At the sub-10s intervals
+            # this is being tuned for it becomes the normal case on any device
+            # with a large port count - exactly when the corruption starts.
+            #
+            # Renewal runs at half the lease so one missed tick does not drop
+            # the lock. If this thread dies with the process the lease still
+            # expires on its own: this extends the lock, it cannot pin it.
+            renew_interval = max(self.config.poller.frequency / 2, 1)
+            stop_renewing = threading.Event()
+
+            def _renew_lock():
+                while not stop_renewing.wait(renew_interval):
+                    if not self.lock(
+                        device_id,
+                        allow_relock=True,
+                        timeout=self.config.poller.frequency,
+                    ):
+                        logger.warning(
+                            "Failed to renew poll lock for device {}; another poller "
+                            "may start on it before this poll finishes".format(device_id)
+                        )
+                        return
+
+            renewer = threading.Thread(
+                target=_renew_lock,
+                name="poll_lock_renew_{}".format(device_id),
+                daemon=True,
+            )
+            renewer.start()
+
+            try:
+                exit_code, output = LibreNMS.call_script("lnms", args, output)
+            finally:
+                stop_renewing.set()
+                renewer.join(timeout=renew_interval)
 
             if exit_code == 0:
                 self.unlock(device_id)
